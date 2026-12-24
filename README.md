@@ -1,1 +1,1 @@
-# -nats-server-rs
+# nats-server-rs
