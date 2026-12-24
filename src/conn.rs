@@ -8,9 +8,9 @@
 //! to this client, its own PONGs and errors included, goes through that
 //! queue so frames never interleave.
 //!
-//! What ends a connection: the client closing, a `proto::Fatal` (sent as
-//! `-ERR` first), the router reporting a slow consumer, or too many
-//! unanswered pings. A non-fatal error (an invalid subject, say) is sent as
+//! What ends a connection: the client closing, the server stopping, a
+//! `proto::Fatal` (sent as `-ERR` first), the router reporting a slow
+//! consumer, or too many unanswered pings. A non-fatal error (an invalid subject, say) is sent as
 //! `-ERR` and the connection stays up, as in nats-server.
 
 use std::net::SocketAddr;
@@ -118,9 +118,11 @@ impl Client<'_> {
         let mut ping = time::interval_at(Instant::now() + cfg.ping_interval, cfg.ping_interval);
         let mut pings_out = 0u32;
         let mut buf = BytesMut::with_capacity(4096);
+        let mut stopped = self.shared.stopped.subscribe();
 
         loop {
             tokio::select! {
+                _ = async { let _ = stopped.wait_for(|s| *s).await; } => return Ok(()),
                 read = rd.read_buf(&mut buf) => {
                     match read {
                         Ok(0) | Err(_) => return Ok(()),
