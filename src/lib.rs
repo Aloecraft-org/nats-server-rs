@@ -10,7 +10,10 @@
 //! Surface:
 //! - `Server::bind(Config)`: listen; `Server::local_addr()`: where.
 //! - `Server::serve()`: accept connections until the process ends.
-//! - `Server::serve_until(shutdown)`: the same, until `shutdown` completes.
+//! - `Server::serve_until(shutdown)`: the same, until `shutdown` completes;
+//!   then every connection is closed.
+//! - `client::Client`: a small client for this protocol, over the same
+//!   parser.
 //! - `Config`: what a deployment sets; `Config::default()` is loopback port
 //!   4222 with no auth.
 //! - `Auth`: no auth, a token, or one user and password.
@@ -21,10 +24,11 @@
 //! - `DEFAULT_MAX_PAYLOAD`, `DEFAULT_PING_INTERVAL`, `DEFAULT_MAX_PINGS_OUT`,
 //!   `DEFAULT_AUTH_TIMEOUT`, `DEFAULT_OUTBOUND_QUEUE`.
 //!
-//! Modules: `proto` (parsing and frames), `subject` (validity and
-//! matching), `router` (subscriptions and delivery), `conn` (one client
-//! connection).
+//! Modules: `proto` (parsing and frames, both directions), `subject`
+//! (validity and matching), `router` (subscriptions and delivery), `conn`
+//! (one client connection, server side), `client` (the client).
 
+pub mod client;
 pub mod proto;
 pub mod router;
 pub mod subject;
@@ -105,6 +109,8 @@ struct Shared {
     server_id: String,
     router: router::Router,
     next_id: AtomicU64,
+    /// Set once the server stops; every connection watches it.
+    stopped: tokio::sync::watch::Sender<bool>,
 }
 
 impl Server {
@@ -117,6 +123,7 @@ impl Server {
                 config,
                 router: router::Router::default(),
                 next_id: AtomicU64::new(1),
+                stopped: tokio::sync::watch::channel(false).0,
             }),
         })
     }
@@ -129,15 +136,18 @@ impl Server {
         self.serve_until(std::future::pending()).await
     }
 
-    /// Stops accepting once `shutdown` completes. Connections already open
-    /// run until their clients leave.
+    /// Stops accepting once `shutdown` completes, and closes every
+    /// connection: a server that has stopped carries no more messages.
     pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> io::Result<()> {
         let local = self.listener.local_addr()?;
         tokio::pin!(shutdown);
         loop {
             let (stream, peer) = tokio::select! {
                 accepted = self.listener.accept() => accepted?,
-                () = &mut shutdown => return Ok(()),
+                () = &mut shutdown => {
+                    self.shared.stopped.send_replace(true);
+                    return Ok(());
+                }
             };
             let _ = stream.set_nodelay(true);
             let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);

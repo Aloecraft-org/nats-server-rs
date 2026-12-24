@@ -7,6 +7,8 @@
 //!   the wildcards `*` (one token) and `>` (one or more tokens, last only).
 //! - `valid_token(s)`: one token, such as a queue group name.
 //! - `matches(filter, subject)`: whether a subscription reaches a subject.
+//! - `covers(outer, inner)`: whether everything `inner` reaches, `outer`
+//!   reaches too. What an allow-list of filters is judged with.
 //!
 //! A token holding a wildcard character with other characters, such as
 //! `foo*`, is a literal, as in nats-server.
@@ -45,6 +47,23 @@ pub fn matches(filter: &str, subject: &str) -> bool {
             (Some(">"), Some(_)) => return true,
             (Some("*"), Some(_)) => {}
             (Some(a), Some(b)) if a == b => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `outer` (a valid filter) reaches every subject `inner` (a valid
+/// filter) does. A `*` covers one token that is not `>`; a `>` covers
+/// whatever is left, which must be something.
+pub fn covers(outer: &str, inner: &str) -> bool {
+    let mut o = outer.split('.');
+    let mut i = inner.split('.');
+    loop {
+        match (o.next(), i.next()) {
+            (Some(">"), Some(_)) => return true,
+            (Some("*"), Some(t)) if t != ">" => {}
+            (Some(a), Some(b)) if a == b && a != "*" => {}
             (None, None) => return true,
             _ => return false,
         }
@@ -91,5 +110,20 @@ mod tests {
         assert!(matches(">", "anything.at.all"));
         assert!(matches("*.bar", "foo.bar"));
         assert!(!matches("foo*", "foox"));
+    }
+
+    #[test]
+    fn covering() {
+        assert!(covers("orders.>", "orders.new"));
+        assert!(covers("orders.>", "orders.*.eu"));
+        assert!(covers("orders.>", "orders.>"));
+        assert!(!covers("orders.>", "orders"));
+        assert!(covers("orders.*", "orders.new"));
+        assert!(covers("orders.*", "orders.*"));
+        assert!(!covers("orders.*", "orders.>"));
+        assert!(!covers("orders.*", "orders.a.b"));
+        assert!(!covers("orders.new", "orders.*"));
+        assert!(covers(">", "a"));
+        assert!(!covers("a.b", "a"));
     }
 }
